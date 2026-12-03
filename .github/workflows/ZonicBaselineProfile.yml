@@ -1,0 +1,130 @@
+name: 🔥 Baseline Profile Generator (Zonic)
+
+on:
+  workflow_dispatch:
+    inputs:
+      zonic_branch:
+        description: "Zonic source branch to profile"
+        required: false
+        default: "main"
+      commit_profile:
+        description: "Commit the generated profile back to the Zonic repo"
+        required: false
+        default: "true"
+
+env:
+  SOURCE_REPO: "varun-legend/Zonic"
+  ZONIC_BRANCH: ${{ github.event.inputs.zonic_branch || 'main' }}
+  COMMIT_PROFILE: ${{ github.event.inputs.commit_profile || 'true' }}
+
+jobs:
+  generate-profile:
+    name: Generate • Baseline Profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+
+    steps:
+      - name: 📁 Checkout build repo (scripts)
+        uses: actions/checkout@v6
+
+      - name: 📁 Checkout source repo (Zonic)
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          token: ${{ secrets.PAT }}
+          ref: ${{ env.ZONIC_BRANCH }}
+          path: zonic
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 🔧 Setup Temurin JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: ⚡ Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+
+      - name: 🏗️ Build unminified release APK
+        working-directory: zonic
+        env:
+          ZONIC_HMAC_SECRET: ${{ secrets.ZONIC_HMAC_SECRET }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleRelease -PzonicProfileRun --no-configuration-cache --build-cache
+          APK="$(find app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          echo "APK_PATH=$GITHUB_WORKSPACE/zonic/$APK" >> "$GITHUB_ENV"
+
+      - name: 🎵 Generate sample tracks
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          mkdir -p media
+          for i in 1 2 3 4 5 6; do
+            if [ "$i" -le 2 ]; then DURATION=700; else DURATION=150; fi
+            ffmpeg -loglevel error -f lavfi -i "sine=frequency=$((200 + i * 45)):duration=$DURATION" \
+              -b:a 64k -metadata title="Profile Track $i" -metadata artist="Profile Artist" \
+              -metadata album="Profile Album" "media/profile_track_$i.mp3"
+          done
+
+      - name: 🚀 Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 📱 Run journey on emulator and dump profile
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash .github/scripts/zonic_profile_device.sh "${{ env.APK_PATH }}" media profile-out
+
+      - name: 🧹 Convert dump to baseline-prof.txt
+        run: |
+          set -euo pipefail
+          grep -E '^(H|S|P)*L[A-Za-z0-9_$/]+;' profile-out/profile-dump.txt | sort -u > baseline-prof.generated.txt
+          LINES="$(wc -l < baseline-prof.generated.txt)"
+          APPLINES="$(grep -c 'com/varunlegend/zonic' baseline-prof.generated.txt || true)"
+          echo "Generated $LINES rules ($APPLINES in app package)"
+          if [ "$LINES" -lt 500 ] || [ "$APPLINES" -lt 50 ]; then
+            echo "Profile looks too small, refusing to commit."
+            exit 1
+          fi
+          mkdir -p zonic/app/src/release
+          cp baseline-prof.generated.txt zonic/app/src/release/baseline-prof.txt
+
+      - name: 📦 Upload profile artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: zonic-baseline-profile
+          path: |
+            baseline-prof.generated.txt
+            profile-out/profile-dump.txt
+
+      - name: 💾 Commit profile back to source
+        if: ${{ env.COMMIT_PROFILE == 'true' }}
+        working-directory: zonic
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/src/release/baseline-prof.txt
+          if git diff --cached --quiet; then
+            echo "Profile unchanged."
+            exit 0
+          fi
+          git commit -m "perf: update generated baseline profile [skip zonic]"
+          git push \
+            "https://x-access-token:${{ secrets.PAT }}@github.com/${{ env.SOURCE_REPO }}.git" \
+            HEAD:"${{ env.ZONIC_BRANCH }}"
