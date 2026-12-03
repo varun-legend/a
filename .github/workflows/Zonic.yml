@@ -310,6 +310,45 @@ jobs:
           echo "apk_name=$TARGET_NAME" >> "$GITHUB_OUTPUT"
           echo "apk_path=$TARGET_PATH" >> "$GITHUB_OUTPUT"
 
+      - name: 🧬 Extract embedded Baseline Profile
+        id: baseline-profile
+        if: ${{ steps.find-apk.outputs.apk_path != '' }}
+        run: |
+          set -euo pipefail
+
+          APK="${{ steps.find-apk.outputs.apk_path }}"
+          OUTPUT_DIR="$GITHUB_WORKSPACE/baseline-profile-artifacts"
+          mkdir -p "$OUTPUT_DIR"
+
+          PROFILE_FOUND=false
+
+          if unzip -Z1 "$APK" | grep -Fxq 'assets/dexopt/baseline.prof'; then
+            unzip -p "$APK" assets/dexopt/baseline.prof > "$OUTPUT_DIR/baseline.prof"
+            PROFILE_FOUND=true
+          fi
+
+          if unzip -Z1 "$APK" | grep -Fxq 'assets/dexopt/baseline.profm'; then
+            unzip -p "$APK" assets/dexopt/baseline.profm > "$OUTPUT_DIR/baseline.profm"
+            PROFILE_FOUND=true
+          fi
+
+          if [ "$PROFILE_FOUND" = true ]; then
+            echo "Baseline Profile extracted from $APK"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No embedded Baseline Profile found in the APK. Check that the app has a generated or source Baseline Profile."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 📦 Upload embedded Baseline Profile
+        if: ${{ steps.baseline-profile.outputs.found == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: zonic-baseline-profile-${{ github.run_id }}
+          path: baseline-profile-artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
       - name: 🧾 Create or update GitHub Release & Tag
         if: ${{ steps.find-apk.outputs.apk_path != '' }}
         env:
