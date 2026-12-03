@@ -7,15 +7,10 @@ on:
         description: "Zonic source branch to profile"
         required: false
         default: "main"
-      commit_profile:
-        description: "Commit the generated profile back to the Zonic repo"
-        required: false
-        default: "true"
 
 env:
   SOURCE_REPO: "varun-legend/Zonic"
   ZONIC_BRANCH: ${{ github.event.inputs.zonic_branch || 'main' }}
-  COMMIT_PROFILE: ${{ github.event.inputs.commit_profile || 'true' }}
 
 jobs:
   generate-profile:
@@ -90,7 +85,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash .github/scripts/zonic_profile_device.sh "${{ env.APK_PATH }}" media profile-out
 
-      - name: 🧹 Convert dump to baseline-prof.txt
+      - name: 🧹 Convert dump to downloadable profile
         run: |
           set -euo pipefail
           grep -E '^(H|S|P)*L[A-Za-z0-9_$/]+;' profile-out/profile-dump.txt | sort -u > baseline-prof.generated.txt
@@ -98,11 +93,9 @@ jobs:
           APPLINES="$(grep -c 'com/varunlegend/zonic' baseline-prof.generated.txt || true)"
           echo "Generated $LINES rules ($APPLINES in app package)"
           if [ "$LINES" -lt 500 ] || [ "$APPLINES" -lt 50 ]; then
-            echo "Profile looks too small, refusing to commit."
+            echo "Profile looks too small to be useful."
             exit 1
           fi
-          mkdir -p zonic/app/src/release
-          cp baseline-prof.generated.txt zonic/app/src/release/baseline-prof.txt
 
       - name: 📦 Upload profile artifacts
         uses: actions/upload-artifact@v5
@@ -111,20 +104,3 @@ jobs:
           path: |
             baseline-prof.generated.txt
             profile-out/profile-dump.txt
-
-      - name: 💾 Commit profile back to source
-        if: ${{ env.COMMIT_PROFILE == 'true' }}
-        working-directory: zonic
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add app/src/release/baseline-prof.txt
-          if git diff --cached --quiet; then
-            echo "Profile unchanged."
-            exit 0
-          fi
-          git commit -m "perf: update generated baseline profile [skip zonic]"
-          git push \
-            "https://x-access-token:${{ secrets.PAT }}@github.com/${{ env.SOURCE_REPO }}.git" \
-            HEAD:"${{ env.ZONIC_BRANCH }}"
