@@ -47,7 +47,6 @@ def dump_nodes():
         nodes.append(
             {
                 "label": label,
-                "clickable": node.get("clickable") == "true",
                 "scrollable": node.get("scrollable") == "true",
                 "cx": (x1 + x2) // 2,
                 "cy": (y1 + y2) // 2,
@@ -159,10 +158,6 @@ def main():
     for index in range(ROUNDS):
         run_round(index)
 
-    if not tap_label("Library"):
-        raise RuntimeError("Could not return to Library for playback profiling")
-
-    time.sleep(2)
     play_profile_track()
 
 
