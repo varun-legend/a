@@ -67,7 +67,7 @@ def tap_label(label):
         (
             node
             for node in dump_nodes()
-            if node["clickable"] and node["label"].casefold() == label.casefold()
+            if node["label"].casefold() == label.casefold()
         ),
         None,
     )
@@ -140,7 +140,7 @@ def play_profile_track():
             (
                 node
                 for node in dump_nodes()
-                if node["clickable"] and PROFILE_TRACK.search(node["label"])
+                if PROFILE_TRACK.search(node["label"])
             ),
             None,
         )
