@@ -124,6 +124,7 @@ jobs:
             echo "- Post-startup-flagged rules: $POST_STARTUP"
             echo
             echo "The full rule set is retained. Non-app rules are reported separately rather than discarded, because framework and library methods can be part of important app journeys."
+            echo "Generated rules remain downloadable artifacts for review and are not committed back to Zonic automatically."
           } > profile-out/profile-report.md
 
           cat profile-out/profile-report.md >> "$GITHUB_STEP_SUMMARY"
