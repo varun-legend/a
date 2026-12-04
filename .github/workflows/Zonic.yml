@@ -320,23 +320,55 @@ jobs:
           OUTPUT_DIR="$GITHUB_WORKSPACE/baseline-profile-artifacts"
           mkdir -p "$OUTPUT_DIR"
 
-          PROFILE_FOUND=false
+          PROF_FOUND=false
+          PROFM_FOUND=false
 
           if unzip -Z1 "$APK" | grep -Fxq 'assets/dexopt/baseline.prof'; then
             unzip -p "$APK" assets/dexopt/baseline.prof > "$OUTPUT_DIR/baseline.prof"
-            PROFILE_FOUND=true
+            PROF_FOUND=true
           fi
 
           if unzip -Z1 "$APK" | grep -Fxq 'assets/dexopt/baseline.profm'; then
             unzip -p "$APK" assets/dexopt/baseline.profm > "$OUTPUT_DIR/baseline.profm"
-            PROFILE_FOUND=true
+            PROFM_FOUND=true
           fi
 
-          if [ "$PROFILE_FOUND" = true ]; then
+          if [ "$PROF_FOUND" = true ] || [ "$PROFM_FOUND" = true ]; then
+            APP_RULES_PRESENT=false
+            if [ -s app/src/main/baseline-prof.txt ] || [ -s app/src/release/baseline-prof.txt ]; then
+              APP_RULES_PRESENT=true
+            fi
+
+            {
+              echo "# Packaged Baseline Profile"
+              echo
+              echo "- Zonic source commit: $ZONIC_SHA"
+              echo "- Source branch: $ZONIC_BRANCH"
+              echo "- APK: $APK"
+              echo "- baseline.prof present: $PROF_FOUND"
+              echo "- baseline.profm present: $PROFM_FOUND"
+              if [ "$PROF_FOUND" = true ]; then
+                echo "- baseline.prof bytes: $(wc -c < "$OUTPUT_DIR/baseline.prof")"
+                sha256sum "$OUTPUT_DIR/baseline.prof"
+              fi
+              if [ "$PROFM_FOUND" = true ]; then
+                echo "- baseline.profm bytes: $(wc -c < "$OUTPUT_DIR/baseline.profm")"
+                sha256sum "$OUTPUT_DIR/baseline.profm"
+              fi
+              if [ "$APP_RULES_PRESENT" = true ]; then
+                echo "- App-owned source rules: found"
+              else
+                echo "- App-owned source rules: none found in app/src/main or app/src/release"
+                echo "- The packaged profile is AGP-merged and may include profiles contributed by Android library dependencies."
+              fi
+            } > "$OUTPUT_DIR/profile-origin.md"
+
+            cat "$OUTPUT_DIR/profile-origin.md" >> "$GITHUB_STEP_SUMMARY"
             echo "Baseline Profile extracted from $APK"
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::No embedded Baseline Profile found in the APK. Check that the app has a generated or source Baseline Profile."
+            echo "::warning::No embedded Baseline Profile found in the APK. Check dependency and source profile inputs."
+            echo "No embedded Baseline Profile found in $APK." >> "$GITHUB_STEP_SUMMARY"
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
 
