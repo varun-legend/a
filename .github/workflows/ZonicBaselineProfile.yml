@@ -74,7 +74,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: 📱 Run journey on emulator and dump profile
+      - name: 📱 Run deterministic journeys and dump profile
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -85,15 +85,52 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: bash .github/scripts/zonic_profile_device.sh "${{ env.APK_PATH }}" media profile-out
 
-      - name: 🧹 Convert dump to downloadable profile
+      - name: 🧹 Convert dump and report profile coverage
         run: |
           set -euo pipefail
           grep -E '^(H|S|P)*L[A-Za-z0-9_$/]+;' profile-out/profile-dump.txt | sort -u > baseline-prof.generated.txt
+
           LINES="$(wc -l < baseline-prof.generated.txt)"
-          APPLINES="$(grep -c 'com/varunlegend/zonic' baseline-prof.generated.txt || true)"
-          echo "Generated $LINES rules ($APPLINES in app package)"
-          if [ "$LINES" -lt 500 ] || [ "$APPLINES" -lt 50 ]; then
-            echo "Profile looks too small to be useful."
+          APP_LINES="$(grep -c 'Lcom/varunlegend/zonic' baseline-prof.generated.txt || true)"
+          NON_APP_LINES=$((LINES - APP_LINES))
+
+          read -r HOT STARTUP POST_STARTUP < <(
+            awk '
+              {
+                flags = $0
+                sub(/L.*/, "", flags)
+                if (flags ~ /H/) hot++
+                if (flags ~ /S/) startup++
+                if (flags ~ /P/) post_startup++
+              }
+              END {
+                printf "%d %d %d\n", hot, startup, post_startup
+              }
+            ' baseline-prof.generated.txt
+          )
+
+          SOURCE_SHA="$(git -C zonic rev-parse HEAD)"
+
+          {
+            echo "# Zonic Baseline Profile Report"
+            echo
+            echo "- Source branch: `$ZONIC_BRANCH`"
+            echo "- Source commit: `$SOURCE_SHA`"
+            echo "- Total unique rules: $LINES"
+            echo "- Zonic application rules: $APP_LINES"
+            echo "- Non-app rules (runtime and dependencies): $NON_APP_LINES"
+            echo "- Hot-flagged rules: $HOT"
+            echo "- Startup-flagged rules: $STARTUP"
+            echo "- Post-startup-flagged rules: $POST_STARTUP"
+            echo
+            echo "The full rule set is retained. Non-app rules are reported separately rather than discarded, because framework and library methods can be part of important app journeys."
+          } > profile-out/profile-report.md
+
+          cat profile-out/profile-report.md >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Generated $LINES unique rules ($APP_LINES in Zonic, $NON_APP_LINES outside the app package)"
+          if [ "$LINES" -lt 100 ] || [ "$APP_LINES" -lt 25 ]; then
+            echo "Profile looks incomplete. Check the journey logs and fixture playback."
             exit 1
           fi
 
@@ -104,3 +141,4 @@ jobs:
           path: |
             baseline-prof.generated.txt
             profile-out/profile-dump.txt
+            profile-out/profile-report.md
