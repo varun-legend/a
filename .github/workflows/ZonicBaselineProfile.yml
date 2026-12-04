@@ -114,8 +114,8 @@ jobs:
           {
             echo "# Zonic Baseline Profile Report"
             echo
-            echo "- Source branch: `$ZONIC_BRANCH`"
-            echo "- Source commit: `$SOURCE_SHA`"
+            echo "- Source branch: $ZONIC_BRANCH"
+            echo "- Source commit: $SOURCE_SHA"
             echo "- Total unique rules: $LINES"
             echo "- Zonic application rules: $APP_LINES"
             echo "- Non-app rules (runtime and dependencies): $NON_APP_LINES"
