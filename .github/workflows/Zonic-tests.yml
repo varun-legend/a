@@ -1,0 +1,113 @@
+name: 🧪 Cross-Repo Tests (Zonic)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/Zonic-tests.yml
+
+  repository_dispatch:
+    types: [zonic-tests]
+
+  workflow_dispatch:
+    inputs:
+      zonic_sha:
+        description: "Exact Zonic commit SHA to test (optional)"
+        required: false
+        default: ""
+        type: string
+      zonic_branch:
+        description: "Zonic source branch to test"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zonic-tests-${{ github.event.client_payload.source_branch || github.event.client_payload.branch || inputs.zonic_branch || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPO: "varun-legend/Zonic"
+
+jobs:
+  test:
+    name: Test • Zonic
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+
+    env:
+      ZONIC_SHA: ${{ github.event.client_payload.sha || github.event.client_payload.commit_sha || inputs.zonic_sha || '' }}
+      ZONIC_BRANCH: ${{ github.event.client_payload.source_branch || github.event.client_payload.branch || inputs.zonic_branch || 'main' }}
+
+    steps:
+      - name: 🧪 Validate source selection
+        run: |
+          set -euo pipefail
+
+          if [ -n "$ZONIC_SHA" ] && ! printf '%s' "$ZONIC_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "ERROR: Zonic SHA must be a full 40-character lowercase hex commit"
+            exit 1
+          fi
+
+          if ! git check-ref-format --branch "$ZONIC_BRANCH" >/dev/null 2>&1; then
+            echo "ERROR: invalid Zonic source branch"
+            exit 1
+          fi
+
+      - name: 📁 Checkout source repo (Zonic)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          token: ${{ secrets.PAT }}
+          ref: ${{ env.ZONIC_SHA || env.ZONIC_BRANCH }}
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: ✅ Resolve and verify checked-out Zonic commit
+        run: |
+          set -euo pipefail
+
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+
+          if [ -n "$ZONIC_SHA" ] && [ "$ACTUAL_SHA" != "$ZONIC_SHA" ]; then
+            echo "ERROR: checked out $ACTUAL_SHA instead of $ZONIC_SHA"
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$ACTUAL_SHA" "origin/$ZONIC_BRANCH"; then
+            echo "ERROR: $ACTUAL_SHA is not contained in source branch $ZONIC_BRANCH"
+            exit 1
+          fi
+
+          echo "Zonic source branch: $ZONIC_BRANCH"
+          echo "Zonic commit being tested: $ACTUAL_SHA"
+          echo "ZONIC_SHA=$ACTUAL_SHA" >> "$GITHUB_ENV"
+
+      - name: 🔧 Setup Temurin JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: ⚡ Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: 🧪 Run Zonic test suite
+        run: bash scripts/run-tests.sh
+
+      - name: 📦 Upload test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: zonic-test-reports-${{ github.run_id }}
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7

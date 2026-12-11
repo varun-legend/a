@@ -1,0 +1,122 @@
+name: 🧪 Cross-Repo Tests (Fluxora)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/Fluxora-tests.yml
+
+  repository_dispatch:
+    types: [fluxora-tests]
+
+  workflow_dispatch:
+    inputs:
+      fluxora_sha:
+        description: "Exact Fluxora commit SHA to test (optional)"
+        required: false
+        default: ""
+        type: string
+      fluxora_branch:
+        description: "Fluxora source branch to test"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxora-tests-${{ github.event.client_payload.source_branch || github.event.client_payload.branch || inputs.fluxora_branch || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPO: "varun-legend/Fluxora"
+
+jobs:
+  test:
+    name: Test • Fluxora
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+
+    env:
+      FLUXORA_SHA: ${{ github.event.client_payload.sha || github.event.client_payload.commit_sha || inputs.fluxora_sha || '' }}
+      FLUXORA_BRANCH: ${{ github.event.client_payload.source_branch || github.event.client_payload.branch || inputs.fluxora_branch || 'main' }}
+
+    steps:
+      - name: 🧪 Validate source selection
+        run: |
+          set -euo pipefail
+
+          if [ -n "$FLUXORA_SHA" ] && ! printf '%s' "$FLUXORA_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "ERROR: Fluxora SHA must be a full 40-character lowercase hex commit"
+            exit 1
+          fi
+
+          if ! git check-ref-format --branch "$FLUXORA_BRANCH" >/dev/null 2>&1; then
+            echo "ERROR: invalid Fluxora source branch"
+            exit 1
+          fi
+
+      - name: 📁 Checkout source repo (Fluxora)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          token: ${{ secrets.PAT }}
+          ref: ${{ env.FLUXORA_SHA || env.FLUXORA_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: ✅ Resolve and verify checked-out Fluxora commit
+        run: |
+          set -euo pipefail
+
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+
+          if [ -n "$FLUXORA_SHA" ] && [ "$ACTUAL_SHA" != "$FLUXORA_SHA" ]; then
+            echo "ERROR: checked out $ACTUAL_SHA instead of $FLUXORA_SHA"
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$ACTUAL_SHA" "origin/$FLUXORA_BRANCH"; then
+            echo "ERROR: $ACTUAL_SHA is not contained in source branch $FLUXORA_BRANCH"
+            exit 1
+          fi
+
+          echo "Fluxora source branch: $FLUXORA_BRANCH"
+          echo "Fluxora commit being tested: $ACTUAL_SHA"
+          echo "FLUXORA_SHA=$ACTUAL_SHA" >> "$GITHUB_ENV"
+
+      - name: 🔧 Setup Temurin JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: 🐍 Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 🟩 Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: ⚡ Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - name: 🧪 Run Fluxora test suite
+        run: bash scripts/run-tests.sh
+
+      - name: 📦 Upload test reports
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxora-test-reports-${{ github.run_id }}
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7
