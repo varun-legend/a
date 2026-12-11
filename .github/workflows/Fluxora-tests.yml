@@ -102,8 +102,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: scripts/bgutil-webview/package-lock.json
 
       - name: ⚡ Setup Gradle cache
         uses: gradle/actions/setup-gradle@v6
