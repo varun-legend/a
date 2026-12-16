@@ -65,7 +65,7 @@ jobs:
         id: branch
         run: |
           set -euo pipefail
-          BRANCH="ai/qwen-\${GITHUB_RUN_ID}-\${GITHUB_RUN_ATTEMPT}"
+          BRANCH="ai/qwen-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git switch -c "$BRANCH"
           echo "name=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -90,6 +90,11 @@ jobs:
       - name: Install Aider
         run: |
           set -euo pipefail
+          if ! command -v pipx >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y pipx
+          fi
+          export PATH="$HOME/.local/bin:$PATH"
           pipx install aider-chat
           aider --version
 
@@ -133,7 +138,7 @@ jobs:
           chmod +x ./gradlew
           set +e
           ./gradlew testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/tests-first.log"
-          TEST_EXIT=\${PIPESTATUS[0]}
+          TEST_EXIT=${PIPESTATUS[0]}
           set -e
           if [ "$TEST_EXIT" -ne 0 ]; then
             {
@@ -145,7 +150,7 @@ jobs:
               2>&1 | tee "$RUNNER_TEMP/aider-repair.log"
             set +e
             ./gradlew testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/tests-final.log"
-            TEST_EXIT=\${PIPESTATUS[0]}
+            TEST_EXIT=${PIPESTATUS[0]}
             set -e
           fi
           if [ "$TEST_EXIT" -eq 0 ]; then
