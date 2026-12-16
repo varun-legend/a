@@ -78,14 +78,15 @@ jobs:
           OLLAMA_CONTEXT_LENGTH: "8192"
         run: |
           set -euo pipefail
-          curl -fsSL https://ollama.com/install.sh | sh
+          curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1
           nohup ollama serve > "$RUNNER_TEMP/ollama.log" 2>&1 &
           for attempt in $(seq 1 60); do
             curl -fsS http://127.0.0.1:11434/api/tags >/dev/null && break
             sleep 2
           done
           curl -fsS http://127.0.0.1:11434/api/tags >/dev/null
-          ollama pull "$MODEL"
+          ollama pull "$MODEL" >/dev/null 2>&1
+          echo "Qwen model is ready."
 
       - name: Install Aider
         run: |
@@ -125,7 +126,8 @@ jobs:
             --yes \
             --map-tokens 1024 \
             --message "$(cat "$RUNNER_TEMP/prompt.txt")" \
-            2>&1 | tee "$RUNNER_TEMP/aider.log"
+            > "$RUNNER_TEMP/aider.log" 2>&1
+          echo "Coding agent finished. Detailed output is not printed to public logs."
 
       - name: Test and attempt one repair
         id: tests
@@ -137,8 +139,8 @@ jobs:
           set -uo pipefail
           chmod +x ./gradlew
           set +e
-          ./gradlew testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/tests-first.log"
-          TEST_EXIT=${PIPESTATUS[0]}
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace > "$RUNNER_TEMP/tests-first.log" 2>&1
+          TEST_EXIT=$?
           set -e
           if [ "$TEST_EXIT" -ne 0 ]; then
             {
@@ -147,10 +149,10 @@ jobs:
             } > "$RUNNER_TEMP/repair.txt"
             aider --model "ollama_chat/$MODEL" --no-auto-commits --yes \
               --map-tokens 1024 --message "$(cat "$RUNNER_TEMP/repair.txt")" \
-              2>&1 | tee "$RUNNER_TEMP/aider-repair.log"
+              > "$RUNNER_TEMP/aider-repair.log" 2>&1
             set +e
-            ./gradlew testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/tests-final.log"
-            TEST_EXIT=${PIPESTATUS[0]}
+            ./gradlew testDebugUnitTest --no-daemon --stacktrace > "$RUNNER_TEMP/tests-final.log" 2>&1
+            TEST_EXIT=$?
             set -e
           fi
           if [ "$TEST_EXIT" -eq 0 ]; then
@@ -197,16 +199,7 @@ jobs:
         if: ${{ !inputs.run_tests }}
         run: echo "Unit tests skipped by request." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload agent logs
+      - name: Report private log handling
         if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: qwen-agent-logs-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/aider.log
-            ${{ runner.temp }}/aider-repair.log
-            ${{ runner.temp }}/tests-first.log
-            ${{ runner.temp }}/tests-final.log
-            ${{ runner.temp }}/ollama.log
-          if-no-files-found: ignore
-          retention-days: 7
+        run: |
+          echo "Prompt, model transcript, and detailed test output were kept in the runner workspace and were not uploaded as artifacts or printed to the workflow log." >> "$GITHUB_STEP_SUMMARY"
