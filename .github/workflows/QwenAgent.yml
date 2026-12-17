@@ -119,13 +119,19 @@ jobs:
           aider --version
 
       - name: Run Qwen coding agent
+        timeout-minutes: 45
         env:
           MODEL: ${{ env.MODEL }}
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/system-prompt.txt" <<'AGENT_RULES'
           You are an autonomous coding agent working in the checked-out Zonic Android repository.
-          Inspect relevant code and conventions before editing. Implement the user's task directly.
+          First decide whether the user's task is specific, actionable, and bounded.
+          If it is vague (for example, "change something"), do not make arbitrary edits; write a short explanation to the agent log and stop.
+          Inspect only files relevant to the requested change. Do not inventory or read the whole repository.
+          Implement only the requested task. Keep the change as small as reasonably possible.
+          Once the requested change is implemented, stop immediately and provide a concise completion summary.
+          Do not keep exploring, repeatedly reconsider completed work, or attempt unrelated improvements.
           Preserve architecture and existing behavior unless the task requires a change.
           Do not invent APIs, dependencies, build results, or test results.
           Never reveal, search for, or modify secrets, credentials, signing keys, or environment variables.
@@ -140,7 +146,7 @@ jobs:
             cat "$RUNNER_TEMP/user-task.txt"
             printf '\n'
           } > "$RUNNER_TEMP/prompt.txt"
-          aider \
+          timeout --signal=TERM --kill-after=60s 40m aider \
             --model "ollama_chat/$MODEL" \
             --no-auto-commits \
             --yes \
@@ -167,7 +173,8 @@ jobs:
               echo "Fix the actual cause of these Gradle test failures. Do not weaken or delete tests."
               tail -c 16000 "$RUNNER_TEMP/tests-first.log"
             } > "$RUNNER_TEMP/repair.txt"
-            aider --model "ollama_chat/$MODEL" --no-auto-commits --yes \
+            timeout --signal=TERM --kill-after=30s 15m aider \
+              --model "ollama_chat/$MODEL" --no-auto-commits --yes \
               --map-tokens 1024 --message "$(cat "$RUNNER_TEMP/repair.txt")" \
               > "$RUNNER_TEMP/aider-repair.log" 2>&1
             set +e
