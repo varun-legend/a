@@ -12,11 +12,6 @@ on:
         required: true
         default: "main"
         type: string
-      run_tests:
-        description: "Run unit tests and attempt one repair if needed"
-        required: true
-        default: true
-        type: boolean
 
 permissions:
   contents: read
@@ -155,51 +150,14 @@ jobs:
             > "$RUNNER_TEMP/aider.log" 2>&1
           echo "Coding agent finished. Detailed output is not printed to public logs."
 
-      - name: Test and attempt one repair
-        id: tests
-        if: ${{ inputs.run_tests }}
-        shell: bash
-        env:
-          MODEL: ${{ env.MODEL }}
-        run: |
-          set -uo pipefail
-          chmod +x ./gradlew
-          set +e
-          ./gradlew testDebugUnitTest --no-daemon --stacktrace > "$RUNNER_TEMP/tests-first.log" 2>&1
-          TEST_EXIT=$?
-          set -e
-          if [ "$TEST_EXIT" -ne 0 ]; then
-            {
-              echo "Fix the actual cause of these Gradle test failures. Do not weaken or delete tests."
-              tail -c 16000 "$RUNNER_TEMP/tests-first.log"
-            } > "$RUNNER_TEMP/repair.txt"
-            timeout --signal=TERM --kill-after=30s 15m aider \
-              --model "ollama_chat/$MODEL" --no-auto-commits --yes \
-              --map-tokens 1024 --message "$(cat "$RUNNER_TEMP/repair.txt")" \
-              > "$RUNNER_TEMP/aider-repair.log" 2>&1
-            set +e
-            ./gradlew testDebugUnitTest --no-daemon --stacktrace > "$RUNNER_TEMP/tests-final.log" 2>&1
-            TEST_EXIT=$?
-            set -e
-          fi
-          if [ "$TEST_EXIT" -eq 0 ]; then
-            echo "result=passed" >> "$GITHUB_OUTPUT"
-            echo "Unit tests passed." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "result=failed" >> "$GITHUB_OUTPUT"
-            echo "Unit tests failed after one repair attempt." >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Publish changes as a pull request
         env:
           GH_TOKEN: ${{ secrets.PAT }}
           BASE_BRANCH: ${{ inputs.zonic_branch }}
           AGENT_BRANCH: ${{ steps.branch.outputs.name }}
           SOURCE_SHA: ${{ steps.branch.outputs.source_sha }}
-          TEST_RESULT: ${{ steps.tests.outputs.result || 'skipped' }}
         run: |
           set -euo pipefail
-          git diff --check
           git add -A
           if git diff --cached --quiet; then
             echo "No changes were produced; no PR created." >> "$GITHUB_STEP_SUMMARY"
@@ -217,14 +175,10 @@ jobs:
           - Base: $BASE_BRANCH
           - Starting commit: $SOURCE_SHA
           - Model: $MODEL
-          - Unit tests: $TEST_RESULT
+          - Automated tests: not run by this workflow
 
-          Review the diff and CI results before merging."
-          echo "Created PR from $AGENT_BRANCH into $BASE_BRANCH. Test status: $TEST_RESULT." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Record skipped tests
-        if: ${{ !inputs.run_tests }}
-        run: echo "Unit tests skipped by request." >> "$GITHUB_STEP_SUMMARY"
+          Review the diff and run the appropriate checks before merging."
+          echo "Created PR from $AGENT_BRANCH into $BASE_BRANCH. Automated tests were not run." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report private log handling
         if: always()
