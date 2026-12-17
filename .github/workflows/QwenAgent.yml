@@ -36,14 +36,26 @@ jobs:
     timeout-minutes: 240
 
     steps:
-      - name: Validate request
+      - name: Validate request and store prompt privately
+        uses: actions/github-script@v7
         env:
-          USER_PROMPT: ${{ inputs.prompt }}
           ZONIC_BRANCH: ${{ inputs.zonic_branch }}
-        run: |
-          set -euo pipefail
-          test -n "$(printf '%s' "$USER_PROMPT" | tr -d '[:space:]')"
-          git check-ref-format --branch "$ZONIC_BRANCH"
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const prompt = context.payload.inputs?.prompt;
+            if (typeof prompt !== 'string' || !prompt.trim()) {
+              core.setFailed('A non-empty coding task is required.');
+              return;
+            }
+            fs.writeFileSync(
+              path.join(process.env.RUNNER_TEMP, 'user-task.txt'),
+              prompt,
+              { encoding: 'utf8', mode: 0o600 }
+            );
+            const { execFileSync } = require('node:child_process');
+            execFileSync('git', ['check-ref-format', '--branch', process.env.ZONIC_BRANCH]);
 
       - name: Checkout Zonic using PAT
         uses: actions/checkout@v7.0.1
@@ -108,7 +120,6 @@ jobs:
 
       - name: Run Qwen coding agent
         env:
-          USER_PROMPT: ${{ inputs.prompt }}
           MODEL: ${{ env.MODEL }}
         run: |
           set -euo pipefail
@@ -125,7 +136,9 @@ jobs:
           AGENT_RULES
           {
             cat "$RUNNER_TEMP/system-prompt.txt"
-            printf '\nUSER TASK:\n%s\n' "$USER_PROMPT"
+            printf '\nUSER TASK:\n'
+            cat "$RUNNER_TEMP/user-task.txt"
+            printf '\n'
           } > "$RUNNER_TEMP/prompt.txt"
           aider \
             --model "ollama_chat/$MODEL" \
