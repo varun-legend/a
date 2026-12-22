@@ -1,0 +1,397 @@
+name: 🚀 Cross-Repo Android Release Pipeline (Fluxora)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/Fluxora.yml
+
+  repository_dispatch:
+    types: [fluxora]
+
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part to bump"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+      build_type:
+        description: "Build variant"
+        required: false
+        default: "release"
+        type: choice
+        options:
+          - release
+          - debug
+
+      fluxora_sha:
+        description: "Exact Fluxora commit SHA to build"
+        required: false
+        default: ""
+        type: string
+
+      fluxora_branch:
+        description: "Exact Fluxora source branch to build"
+        required: false
+        default: "main"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxora-release-${{ github.event.client_payload.source_branch || github.event.client_payload.branch || inputs.fluxora_branch || github.ref_name }}-${{ github.event.client_payload.build_type || inputs.build_type || 'release' }}
+  cancel-in-progress: true
+
+env:
+  SOURCE_REPO: "varun-legend/Fluxora"
+  WORKFLOW_REPO: "varun-legend/a"
+
+jobs:
+  build-and-publish:
+    name: Build • Release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+
+    env:
+      BUILD_TYPE: ${{ github.event.client_payload.build_type || inputs.build_type || 'release' }}
+      BUMP: ${{ github.event.client_payload.bump || inputs.bump || 'patch' }}
+      FLUXORA_SHA: ${{ github.event.client_payload.sha || github.event.client_payload.commit_sha || inputs.fluxora_sha || '' }}
+      FLUXORA_BRANCH: ${{ github.event.client_payload.source_branch || github.event.client_payload.branch || inputs.fluxora_branch || 'main' }}
+
+    steps:
+      - name: 🧪 Validate inputs
+        run: |
+          set -euo pipefail
+
+          case "$BUILD_TYPE" in
+            release|debug) ;;
+            *)
+              echo "ERROR: invalid build_type"
+              exit 1
+              ;;
+          esac
+
+          case "$BUMP" in
+            patch|minor|major) ;;
+            *)
+              echo "ERROR: invalid bump"
+              exit 1
+              ;;
+          esac
+
+          if [ -n "$FLUXORA_SHA" ] && ! printf '%s' "$FLUXORA_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "ERROR: Fluxora SHA must be a full 40-character lowercase hex commit"
+            exit 1
+          fi
+
+          if ! git check-ref-format --branch "$FLUXORA_BRANCH" >/dev/null 2>&1; then
+            echo "ERROR: invalid Fluxora source branch"
+            exit 1
+          fi
+
+      - name: 📁 Checkout source repo (Fluxora)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          token: ${{ secrets.PAT }}
+          ref: ${{ env.FLUXORA_SHA || env.FLUXORA_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: ✅ Resolve and verify checked-out Fluxora commit
+        run: |
+          set -euo pipefail
+
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+
+          if [ -n "$FLUXORA_SHA" ] && [ "$ACTUAL_SHA" != "$FLUXORA_SHA" ]; then
+            echo "ERROR: checked out $ACTUAL_SHA instead of $FLUXORA_SHA"
+            exit 1
+          fi
+
+          if ! git merge-base --is-ancestor "$ACTUAL_SHA" "origin/$FLUXORA_BRANCH"; then
+            echo "ERROR: $ACTUAL_SHA is not contained in source branch $FLUXORA_BRANCH"
+            exit 1
+          fi
+
+          if [ "$BUILD_TYPE" = "release" ] && [ "$FLUXORA_BRANCH" = "main" ]; then
+            if ! git merge-base --is-ancestor "$ACTUAL_SHA" origin/main; then
+              echo "ERROR: production release commit must belong to Fluxora main"
+              exit 1
+            fi
+          fi
+
+          echo "Fluxora source branch: $FLUXORA_BRANCH"
+          echo "Fluxora commit being built: $ACTUAL_SHA"
+          echo "FLUXORA_SHA=$ACTUAL_SHA" >> "$GITHUB_ENV"
+
+      - name: 🔧 Setup Temurin JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Python 3.11 for Fluxora
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: ⚡ Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/release' }}
+
+      - name: 🔐 Generate Cargo lockfile
+        run: cargo generate-lockfile --manifest-path app/src/main/rust/brave_adblock/Cargo.toml
+
+      - name: 🦀 Install Android Rust targets once
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-linux-android
+          rustup target list --installed | grep -Fx aarch64-linux-android
+
+      - name: 🔧 Configure Android Rust linkers
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK:-}}}"
+          if [[ -z "$ndk" && -n "${ANDROID_HOME:-}" ]]; then
+            ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1)"
+          fi
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          [[ -d "$bin" ]] || { echo "Android NDK toolchain missing: $bin" >&2; exit 1; }
+          {
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang"
+          } >> "$GITHUB_ENV"
+
+      - name: 🦀 Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app/src/main/rust/brave_adblock -> ../../../../build/intermediates/braveAdblock/${{ env.BUILD_TYPE }}/cargo
+          key: fluxora-${{ env.BUILD_TYPE }}-android-abi-flavors
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+
+      - name: 🔐 Decode release keystore
+        if: ${{ env.BUILD_TYPE == 'release' }}
+        env:
+          RELEASE_STORE_FILE_B64: ${{ secrets.RELEASE_STORE_FILE }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$RELEASE_STORE_FILE_B64" ]; then
+            echo "ERROR: RELEASE_STORE_FILE secret not set"
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/keystore.p12"
+          printf '%s' "$RELEASE_STORE_FILE_B64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: 🔍 Determine version from Git tags
+        id: version
+        run: |
+          set -euo pipefail
+
+          LATEST_TAG=$(
+            (git tag -l | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true) |
+              sort -V |
+              tail -n 1 || true
+          )
+
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG="v0.0.0"
+          fi
+
+          TAG_CLEAN="${LATEST_TAG#v}"
+          IFS='.' read -r MA MI PA <<< "$TAG_CLEAN"
+          MA=$(printf '%s' "${MA:-0}" | (grep -oE '^[0-9]+' || echo 0))
+          MI=$(printf '%s' "${MI:-0}" | (grep -oE '^[0-9]+' || echo 0))
+          PA=$(printf '%s' "${PA:-0}" | (grep -oE '^[0-9]+' || echo 0))
+
+          if [ "$BUILD_TYPE" != "release" ]; then
+            NEW_VERSION="${MA}.${MI}.${PA}"
+          else
+            case "$BUMP" in
+              major) MA=$((MA + 1)); MI=0; PA=0 ;;
+              minor) MI=$((MI + 1)); PA=0 ;;
+              *) PA=$((PA + 1)) ;;
+            esac
+
+            if [ "$FLUXORA_BRANCH" = "main" ]; then
+              NEW_VERSION="${MA}.${MI}.${PA}"
+            else
+              SAFE_BRANCH="$(printf '%s' "$FLUXORA_BRANCH" | tr '/_' '--' | tr -cd '[:alnum:].-')"
+              SAFE_BRANCH="${SAFE_BRANCH:-branch}"
+              NEW_VERSION="${MA}.${MI}.${PA}-${SAFE_BRANCH}"
+            fi
+          fi
+
+          NEW_CODE=$((MA * 1000000 + MI * 1000 + PA))
+          if [ "$NEW_CODE" -eq 0 ]; then NEW_CODE=1; fi
+
+          echo "Resolved version: $NEW_VERSION"
+          echo "Resolved version code: $NEW_CODE"
+          echo "version_name=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$NEW_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: 🧱 Build
+        id: build
+        env:
+          RELEASE_KEY_ALIAS: ${{ env.BUILD_TYPE == 'release' && secrets.RELEASE_KEY_ALIAS || '' }}
+          RELEASE_STORE_PASSWORD: ${{ env.BUILD_TYPE == 'release' && secrets.RELEASE_STORE_PASSWORD || '' }}
+          RELEASE_KEY_PASSWORD: ${{ env.BUILD_TYPE == 'release' && secrets.RELEASE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+
+          chmod +x ./gradlew
+
+          VER_NAME="${{ steps.version.outputs.version_name }}"
+          VER_CODE="${{ steps.version.outputs.version_code }}"
+
+          echo "Building Fluxora $VER_NAME"
+          echo "Version code: $VER_CODE"
+          echo "Build type: $BUILD_TYPE"
+
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            ./gradlew assembleArm64Debug \
+              -PversionName="$VER_NAME" \
+              -PversionCode="$VER_CODE" \
+              --configuration-cache \
+              --build-cache \
+              --parallel
+          else
+            RELEASE_STORE_FILE="${KEYSTORE_PATH:-}" \
+              ./gradlew assembleArm64Release \
+              -PversionName="$VER_NAME" \
+              -PversionCode="$VER_CODE" \
+              --configuration-cache \
+              --build-cache \
+              --parallel
+          fi
+
+          echo "built=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: 🔎 Collect ABI APKs
+        id: find-apk
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/fluxora-release"
+          VARIANT="$BUILD_TYPE"
+          APK_ARM64="$(find "app/build/outputs/apk/arm64/$VARIANT" -maxdepth 1 -type f -name "*.apk" -print -quit)"
+
+          if [ -z "$APK_ARM64" ]; then
+            echo "ERROR: Missing ABI-specific APK output."
+            find app/build/outputs/apk -type f -name "*.apk" -print
+            exit 1
+          fi
+
+          APK_NAME="Fluxora-v${VERSION_NAME}.apk"
+          APK_PATH="$RUNNER_TEMP/fluxora-release/$APK_NAME"
+          cp "$APK_ARM64" "$APK_PATH"
+
+          echo "Fluxora APK: $APK_PATH"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: 🧾 Create or update GitHub Release & Tag
+        if: ${{ steps.find-apk.outputs.apk_path != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.PAT }}
+        run: |
+          set -euo pipefail
+
+          if [ "$FLUXORA_BRANCH" != "main" ]; then
+            SHORT_SHA="${FLUXORA_SHA:0:7}"
+            TAG="v${{ steps.version.outputs.version_name }}-${SHORT_SHA}"
+            TITLE="🧪 Branch Release ${TAG}"
+            BODY="Non-production branch release from ${FLUXORA_BRANCH} at ${FLUXORA_SHA} (code ${{ steps.version.outputs.version_code }}). This is not the production latest release."
+          elif [ "$BUILD_TYPE" = "debug" ]; then
+            TAG="v${{ steps.version.outputs.version_name }}-debug"
+            TITLE="🧪 Debug Release ${TAG}"
+            BODY="Fluxora debug release ${TAG} (code ${{ steps.version.outputs.version_code }})."
+          else
+            TAG="v${{ steps.version.outputs.version_name }}"
+            TITLE="📦 Fluxora Release ${TAG}"
+            BODY="Fluxora release ${TAG} (code ${{ steps.version.outputs.version_code }})"
+          fi
+
+          APK_PATH="${{ steps.find-apk.outputs.apk_path }}"
+          echo "Source branch: $FLUXORA_BRANCH"
+          echo "Source commit: $FLUXORA_SHA"
+          echo "Release tag: $TAG"
+          echo "Fluxora APK: $APK_PATH"
+
+          if [ "$BUILD_TYPE" = "release" ] && [ "$FLUXORA_BRANCH" = "main" ]; then
+            RELEASE_FLAGS=(--latest)
+          else
+            RELEASE_FLAGS=(--prerelease --latest=false)
+          fi
+
+          for RELEASE_REPO in "$SOURCE_REPO" "$WORKFLOW_REPO"; do
+            echo "Publishing $TAG to $RELEASE_REPO"
+
+            if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+              gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-arm64-v8a.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
+              gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-arm64-v8a-debug.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
+              gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-debug.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
+              gh release upload "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --clobber
+            elif [ "$RELEASE_REPO" = "$SOURCE_REPO" ]; then
+              gh release create "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --target "$FLUXORA_SHA" -t "$TITLE" -n "$BODY" "${RELEASE_FLAGS[@]}"
+            else
+              gh release create "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --target main -t "$TITLE" -n "$BODY" "${RELEASE_FLAGS[@]}"
+            fi
+          done
+
+          if [ "$BUILD_TYPE" = "release" ] && [ "$FLUXORA_BRANCH" = "main" ]; then
+            MANIFEST_PATH="$RUNNER_TEMP/fluxora-release/fluxora-latest.json"
+            APK_NAME="$(basename "$APK_PATH")"
+            APK_SIZE="$(stat -c '%s' "$APK_PATH")"
+
+            python3 - "$MANIFEST_PATH" "$TAG" "$APK_NAME" "$APK_SIZE" <<'PY'
+          import json
+          import re
+          import sys
+
+          manifest_path, tag, asset_name, size = sys.argv[1:]
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              raise SystemExit(f"Invalid production release tag: {tag}")
+          if asset_name != f"Fluxora-{tag}.apk":
+              raise SystemExit(f"Unexpected production APK name: {asset_name}")
+
+          manifest = {
+              "version": tag,
+              "assetName": asset_name,
+              "sizeBytes": int(size),
+              "abi": "arm64-v8a",
+          }
+          with open(manifest_path, "w", encoding="utf-8") as output:
+              json.dump(manifest, output, indent=2)
+              output.write("\n")
+          PY
+
+            MANIFEST_SHA="$(gh api "repos/varun-legend/a/contents/fluxora-latest.json?ref=main" --jq '.sha')"
+            if ! printf '%s' "$MANIFEST_SHA" | grep -qE '^[0-9a-f]{40}$'; then
+              echo "ERROR: unable to resolve current Fluxora manifest SHA"
+              exit 1
+            fi
+
+            MANIFEST_CONTENT="$(base64 -w 0 "$MANIFEST_PATH")"
+            gh api --method PUT "repos/varun-legend/a/contents/fluxora-latest.json" --field message="chore(release): update Fluxora manifest to $TAG" --field content="$MANIFEST_CONTENT" --field sha="$MANIFEST_SHA" --field branch=main >/dev/null
+
+            echo "Updated varun-legend/a/fluxora-latest.json for $TAG"
+          fi
