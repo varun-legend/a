@@ -342,20 +342,19 @@ jobs:
             RELEASE_FLAGS=(--prerelease --latest=false)
           fi
 
-          for RELEASE_REPO in "$SOURCE_REPO" "$WORKFLOW_REPO"; do
-            echo "Publishing $TAG to $RELEASE_REPO"
+          # Publish releases only in the Fluxora source repository for now.
+          # Publishing the same release to varun-legend/a is temporarily disabled.
+          RELEASE_REPO="$SOURCE_REPO"
+          echo "Publishing $TAG to $RELEASE_REPO"
 
-            if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
-              gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-arm64-v8a.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
-              gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-arm64-v8a-debug.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
-              gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-debug.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
-              gh release upload "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --clobber
-            elif [ "$RELEASE_REPO" = "$SOURCE_REPO" ]; then
-              gh release create "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --target "$FLUXORA_SHA" -t "$TITLE" -n "$BODY" "${RELEASE_FLAGS[@]}"
-            else
-              gh release create "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --target main -t "$TITLE" -n "$BODY" "${RELEASE_FLAGS[@]}"
-            fi
-          done
+          if gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-arm64-v8a.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
+            gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-arm64-v8a-debug.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
+            gh release delete-asset "$TAG" "Fluxora-v${{ steps.version.outputs.version_name }}-debug.apk" --repo "$RELEASE_REPO" --yes >/dev/null 2>&1 || true
+            gh release upload "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" --repo "$RELEASE_REPO" --target "$FLUXORA_SHA" -t "$TITLE" -n "$BODY" "${RELEASE_FLAGS[@]}"
+          fi
 
           if [ "$BUILD_TYPE" = "release" ] && [ "$FLUXORA_BRANCH" = "main" ]; then
             MANIFEST_PATH="$RUNNER_TEMP/fluxora-release/fluxora-latest.json"
